@@ -16,13 +16,18 @@ import android.os.VibratorManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -30,6 +35,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -38,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -60,7 +68,7 @@ data class SavedHost(
     val tcpPort: Int? = null,
     val status: PingStatus = PingStatus.IDLE,
     val latencyMs: Double? = null,
-    val lastChecked: String = "Tap to ping",
+    val lastChecked: String = "Tap tile or Ping to start",
     val isContinuous: Boolean = false,
     val sentCount: Int = 0,
     val successCount: Int = 0,
@@ -87,20 +95,39 @@ data class DiscoveredDevice(
     val latencyMs: String
 )
 
+data class AppPrefs(
+    val darkTheme: Boolean = true,
+    val fontScale: Float = 1.0f,
+    val pingIntervalMs: Long = 1000L,
+    val pingTimeoutSec: Int = 2,
+    val alertOnDrop: Boolean = true
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    QuickPingProApp()
-                }
-            }
+            QuickPingProApp()
         }
     }
+}
+
+@Composable
+fun scaledTypography(base: Typography, scale: Float): Typography {
+    val s = scale.coerceIn(0.8f, 1.4f)
+    return Typography(
+        displayLarge = base.displayLarge.copy(fontSize = base.displayLarge.fontSize * s),
+        headlineMedium = base.headlineMedium.copy(fontSize = base.headlineMedium.fontSize * s),
+        titleLarge = base.titleLarge.copy(fontSize = base.titleLarge.fontSize * s),
+        titleMedium = base.titleMedium.copy(fontSize = base.titleMedium.fontSize * s),
+        titleSmall = base.titleSmall.copy(fontSize = base.titleSmall.fontSize * s),
+        bodyLarge = base.bodyLarge.copy(fontSize = base.bodyLarge.fontSize * s),
+        bodyMedium = base.bodyMedium.copy(fontSize = base.bodyMedium.fontSize * s),
+        bodySmall = base.bodySmall.copy(fontSize = base.bodySmall.fontSize * s),
+        labelLarge = base.labelLarge.copy(fontSize = base.labelLarge.fontSize * s),
+        labelMedium = base.labelMedium.copy(fontSize = base.labelMedium.fontSize * s),
+        labelSmall = base.labelSmall.copy(fontSize = base.labelSmall.fontSize * s)
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,16 +136,57 @@ fun QuickPingProApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var prefsState by remember { mutableStateOf(loadAppPrefs(context)) }
+    val colorScheme = if (prefsState.darkTheme) {
+        darkColorScheme(
+            primary = Color(0xFF4FC3F7),
+            secondary = Color(0xFF81C784),
+            surface = Color(0xFF12161F),
+            surfaceVariant = Color(0xFF1C2230),
+            background = Color(0xFF0D1017)
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(0xFF0277BD),
+            secondary = Color(0xFF2E7D32),
+            surface = Color(0xFFF7F9FC),
+            surfaceVariant = Color(0xFFFFFFFF),
+            background = Color(0xFFEEF2F7)
+        )
+    }
+
+    val typography = scaledTypography(MaterialTheme.typography, prefsState.fontScale)
+
+    MaterialTheme(colorScheme = colorScheme, typography = typography) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            QuickPingProContent(
+                context = context,
+                scope = scope,
+                prefsState = prefsState,
+                onUpdatePrefs = { updated ->
+                    prefsState = updated
+                    saveAppPrefs(context, updated)
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickPingProContent(
+    context: Context,
+    scope: CoroutineScope,
+    prefsState: AppPrefs,
+    onUpdatePrefs: (AppPrefs) -> Unit
+) {
     var hostList by remember { mutableStateOf(loadHosts(context)) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf("All") }
 
-    // Settings
-    var pingIntervalMs by remember { mutableLongStateOf(1000L) }
-    var pingTimeoutSec by remember { mutableIntStateOf(2) }
-    var alertOnDrop by remember { mutableStateOf(true) }
-
-    // Dialog States
     var editingHost by remember { mutableStateOf<SavedHost?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showScannerDialog by remember { mutableStateOf(false) }
@@ -144,9 +212,9 @@ fun QuickPingProApp() {
         }
 
         val result = if (host.tcpPort != null && host.tcpPort > 0) {
-            executeTcpPing(host.address, host.tcpPort, pingTimeoutSec * 1000)
+            executeTcpPing(host.address, host.tcpPort, prefsState.pingTimeoutSec * 1000)
         } else {
-            executeIcmpPing(host.address, pingTimeoutSec)
+            executeIcmpPing(host.address, prefsState.pingTimeoutSec)
         }
 
         val timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
@@ -155,7 +223,7 @@ fun QuickPingProApp() {
             if (item.id == host.id) {
                 val wasOnline = item.status == PingStatus.ONLINE
                 val isNowOnline = result.first
-                if (alertOnDrop && wasOnline && !isNowOnline) {
+                if (prefsState.alertOnDrop && wasOnline && !isNowOnline) {
                     triggerDropAlert(context)
                 }
 
@@ -174,12 +242,12 @@ fun QuickPingProApp() {
 
                 val statsText = if (item.isContinuous || newSent > 1) {
                     val minMaxAvg = if (newMin != null && newMax != null) {
-                        " | Min/Avg/Max: ${String.format(Locale.US, "%.1f", newMin)}/$avgStr/${String.format(Locale.US, "%.1f", newMax)}ms"
+                        " | ${String.format(Locale.US, "%.1f", newMin)}/$avgStr/${String.format(Locale.US, "%.1f", newMax)}ms"
                     } else ""
-                    "$timestamp | Sent: $newSent, Loss: $lossPct%$minMaxAvg"
+                    "$timestamp • Sent:$newSent Loss:$lossPct%$minMaxAvg"
                 } else {
                     val modeTag = if (item.tcpPort != null) "TCP:${item.tcpPort}" else "ICMP"
-                    "$modeTag checked at $timestamp"
+                    "$modeTag • $timestamp"
                 }
 
                 item.copy(
@@ -197,43 +265,51 @@ fun QuickPingProApp() {
         }
     }
 
-    fun pingSingleHost(host: SavedHost) {
-        scope.launch {
-            runPingIteration(host, isLoop = false)
+    fun startContinuousPing(host: SavedHost) {
+        if (continuousJobs[host.id]?.isActive == true) return
+        hostList = hostList.map {
+            if (it.id == host.id) {
+                it.copy(
+                    isContinuous = true,
+                    sentCount = 0,
+                    successCount = 0,
+                    minMs = null,
+                    maxMs = null,
+                    sumMs = 0.0,
+                    latencyHistory = emptyList(),
+                    lastChecked = "Starting continuous ping..."
+                )
+            } else it
+        }
+        val job = scope.launch {
+            while (isActive) {
+                val currentHost = hostList.find { it.id == host.id } ?: break
+                runPingIteration(currentHost, isLoop = true)
+                delay(prefsState.pingIntervalMs)
+            }
+        }
+        continuousJobs[host.id] = job
+    }
+
+    fun stopContinuousPing(host: SavedHost) {
+        continuousJobs[host.id]?.cancel()
+        continuousJobs.remove(host.id)
+        hostList = hostList.map {
+            if (it.id == host.id) it.copy(isContinuous = false) else it
         }
     }
 
     fun toggleContinuousPing(host: SavedHost) {
-        val existingJob = continuousJobs[host.id]
-        if (existingJob != null && existingJob.isActive) {
-            existingJob.cancel()
-            continuousJobs.remove(host.id)
-            hostList = hostList.map {
-                if (it.id == host.id) it.copy(isContinuous = false) else it
-            }
+        if (continuousJobs[host.id]?.isActive == true) {
+            stopContinuousPing(host)
         } else {
-            hostList = hostList.map {
-                if (it.id == host.id) {
-                    it.copy(
-                        isContinuous = true,
-                        sentCount = 0,
-                        successCount = 0,
-                        minMs = null,
-                        maxMs = null,
-                        sumMs = 0.0,
-                        latencyHistory = emptyList(),
-                        lastChecked = "Starting continuous ping..."
-                    )
-                } else it
-            }
-            val job = scope.launch {
-                while (isActive) {
-                    val currentHost = hostList.find { it.id == host.id } ?: break
-                    runPingIteration(currentHost, isLoop = true)
-                    delay(pingIntervalMs)
-                }
-            }
-            continuousJobs[host.id] = job
+            startContinuousPing(host)
+        }
+    }
+
+    fun pingSingleHost(host: SavedHost) {
+        scope.launch {
+            runPingIteration(host, isLoop = false)
         }
     }
 
@@ -247,6 +323,7 @@ fun QuickPingProApp() {
             val matchesQuery = searchQuery.isBlank() ||
                 host.label.contains(searchQuery, ignoreCase = true) ||
                 host.address.contains(searchQuery, ignoreCase = true) ||
+                host.group.contains(searchQuery, ignoreCase = true) ||
                 (host.tcpPort?.toString()?.contains(searchQuery) == true)
             matchesGroup && matchesQuery
         }
@@ -255,7 +332,14 @@ fun QuickPingProApp() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("QuickPing Pro", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = "QuickPing Pro",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 actions = {
                     if (continuousJobs.isNotEmpty()) {
                         IconButton(onClick = {
@@ -263,13 +347,21 @@ fun QuickPingProApp() {
                             continuousJobs.clear()
                             hostList = hostList.map { it.copy(isContinuous = false) }
                         }) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop All", tint = Color(0xFFF44336))
+                            Icon(Icons.Default.Stop, contentDescription = "Stop All", tint = Color(0xFFE53935))
                         }
+                    }
+                    IconButton(onClick = {
+                        onUpdatePrefs(prefsState.copy(darkTheme = !prefsState.darkTheme))
+                    }) {
+                        Icon(
+                            imageVector = if (prefsState.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "Toggle Theme"
+                        )
                     }
                     IconButton(onClick = {
                         filteredHosts.forEach { pingSingleHost(it) }
                     }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Ping All")
+                        Icon(Icons.Default.Refresh, contentDescription = "Ping All Once")
                     }
                     IconButton(onClick = {
                         netInfo = getNetworkSummary(context)
@@ -290,10 +382,13 @@ fun QuickPingProApp() {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = {
-                editingHost = null
-                showAddDialog = true
-            }) {
+            FloatingActionButton(
+                onClick = {
+                    editingHost = null
+                    showAddDialog = true
+                },
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Icon(Icons.Default.Add, contentDescription = "Add Host")
             }
         }
@@ -303,13 +398,14 @@ fun QuickPingProApp() {
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Network Banner
+            // Network Summary Tile
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = MaterialTheme.shapes.medium
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -318,33 +414,39 @@ fun QuickPingProApp() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${netInfo.connectionType} • IP: ${netInfo.localIp}",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Gateway: ${netInfo.gatewayIp}",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(
+                    FilledTonalButton(
                         onClick = {
                             netInfo = getNetworkSummary(context)
                             if (netInfo.gatewayIp != "Unknown") {
                                 scope.launch {
-                                    val res = executeIcmpPing(netInfo.gatewayIp, pingTimeoutSec)
-                                    val msg = if (res.first) "Gateway reachable (${res.second} ms)" else "Gateway timeout"
+                                    val res = executeIcmpPing(netInfo.gatewayIp, prefsState.pingTimeoutSec)
+                                    val msText = res.second?.let { String.format(Locale.US, "%.1f ms", it) } ?: "OK"
+                                    val msg = if (res.first) "Gateway reachable ($msText)" else "Gateway timeout"
                                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
                             }
-                        }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text("Ping GW")
+                        Text("Ping GW", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -355,8 +457,9 @@ fun QuickPingProApp() {
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                placeholder = { Text("Search name, IP, or port...") },
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                placeholder = { Text("Search name, IP, group, or port...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -373,19 +476,19 @@ fun QuickPingProApp() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 groups.forEach { grp ->
                     FilterChip(
                         selected = selectedGroup == grp,
                         onClick = { selectedGroup = grp },
-                        label = { Text(grp) }
+                        label = { Text(grp, maxLines = 1, softWrap = false) }
                     )
                 }
             }
 
-            // Host List
+            // Fixed-Size Host Tiles List
             if (filteredHosts.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -396,110 +499,508 @@ fun QuickPingProApp() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(filteredHosts, key = { it.id }) { host ->
-                        HostCard(
-                            host = host,
-                            onTap = { pingSingleHost(host) },
-                            onToggleContinuous = { toggleContinuousPing(host) },
-                            onEdit = {
-                                editingHost = host
-                                showAddDialog = true
-                            },
-                            onDelete = {
-                                continuousJobs[host.id]?.cancel()
-                                continuousJobs.remove(host.id)
-                                hostList = hostList.filterNot { it.id == host.id }
-                                saveHosts(context, hostList)
-                            }
-                        )
-                    }
-                    item { Spacer(modifier = Modifier.height(72.dp)) }
+            } else package com.example.quickping
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.text.SimpleDateFormat
+import java.util.*
+
+data class SavedHost(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val address: String,
+    val group: String = "General",
+    val tcpPort: Int? = null,
+    val status: PingStatus = PingStatus.IDLE,
+    val latencyMs: Double? = null,
+    val lastChecked: String = "Tap tile or Ping to start",
+    val isContinuous: Boolean = false,
+    val sentCount: Int = 0,
+    val successCount: Int = 0,
+    val minMs: Double? = null,
+    val maxMs: Double? = null,
+    val sumMs: Double = 0.0,
+    val latencyHistory: List<Float> = emptyList()
+)
+
+enum class PingStatus {
+    IDLE, PINGING, ONLINE, OFFLINE
+}
+
+data class NetworkSummary(
+    val connectionType: String,
+    val localIp: String,
+    val gatewayIp: String,
+    val subnetPrefix: String
+)
+
+data class DiscoveredDevice(
+    val ip: String,
+    val hostname: String,
+    val latencyMs: String
+)
+
+data class AppPrefs(
+    val darkTheme: Boolean = true,
+    val fontScale: Float = 1.0f,
+    val pingIntervalMs: Long = 1000L,
+    val pingTimeoutSec: Int = 2,
+    val alertOnDrop: Boolean = true
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            QuickPingProApp()
+        }
+    }
+}
+
+@Composable
+fun scaledTypography(base: Typography, scale: Float): Typography {
+    val s = scale.coerceIn(0.8f, 1.4f)
+    return Typography(
+        displayLarge = base.displayLarge.copy(fontSize = base.displayLarge.fontSize * s),
+        headlineMedium = base.headlineMedium.copy(fontSize = base.headlineMedium.fontSize * s),
+        titleLarge = base.titleLarge.copy(fontSize = base.titleLarge.fontSize * s),
+        titleMedium = base.titleMedium.copy(fontSize = base.titleMedium.fontSize * s),
+        titleSmall = base.titleSmall.copy(fontSize = base.titleSmall.fontSize * s),
+        bodyLarge = base.bodyLarge.copy(fontSize = base.bodyLarge.fontSize * s),
+        bodyMedium = base.bodyMedium.copy(fontSize = base.bodyMedium.fontSize * s),
+        bodySmall = base.bodySmall.copy(fontSize = base.bodySmall.fontSize * s),
+        labelLarge = base.labelLarge.copy(fontSize = base.labelLarge.fontSize * s),
+        labelMedium = base.labelMedium.copy(fontSize = base.labelMedium.fontSize * s),
+        labelSmall = base.labelSmall.copy(fontSize = base.labelSmall.fontSize * s)
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickPingProApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var prefsState by remember { mutableStateOf(loadAppPrefs(context)) }
+    val colorScheme = if (prefsState.darkTheme) {
+        darkColorScheme(
+            primary = Color(0xFF4FC3F7),
+            secondary = Color(0xFF81C784),
+            surface = Color(0xFF12161F),
+            surfaceVariant = Color(0xFF1C2230),
+            background = Color(0xFF0D1017)
+        )
+    } else {
+        lightColorScheme(
+            primary = Color(0xFF0277BD),
+            secondary = Color(0xFF2E7D32),
+            surface = Color(0xFFF7F9FC),
+            surfaceVariant = Color(0xFFFFFFFF),
+            background = Color(0xFFEEF2F7)
+        )
+    }
+
+    val typography = scaledTypography(MaterialTheme.typography, prefsState.fontScale)
+
+    MaterialTheme(colorScheme = colorScheme, typography = typography) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            QuickPingProContent(
+                context = context,
+                scope = scope,
+                prefsState = prefsState,
+                onUpdatePrefs = { updated ->
+                    prefsState = updated
+                    saveAppPrefs(context, updated)
                 }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QuickPingProContent(
+    context: Context,
+    scope: CoroutineScope,
+    prefsState: AppPrefs,
+    onUpdatePrefs: (AppPrefs) -> Unit
+) {
+    var hostList by remember { mutableStateOf(loadHosts(context)) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedGroup by remember { mutableStateOf("All") }
+
+    var editingHost by remember { mutableStateOf<SavedHost?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var showScannerDialog by remember { mutableStateOf(false) }
+    var showToolsDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+
+    var netInfo by remember { mutableStateOf(getNetworkSummary(context)) }
+    val continuousJobs = remember { mutableStateMapOf<String, Job>() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            continuousJobs.values.forEach { it.cancel() }
+            continuousJobs.clear()
+        }
+    }
+
+    suspend fun runPingIteration(host: SavedHost, isLoop: Boolean) {
+        if (!isLoop) {
+            hostList = hostList.map {
+                if (it.id == host.id) it.copy(status = PingStatus.PINGING, lastChecked = "Pinging...") else it
             }
         }
 
-        if (showAddDialog) {
-            HostEditorDialog(
-                existingHost = editingHost,
-                onDismiss = { showAddDialog = false },
-                onSave = { label, ip, group, port ->
-                    val updated = if (editingHost != null) {
-                        hostList.map {
-                            if (it.id == editingHost!!.id) {
-                                it.copy(
-                                    label = label,
-                                    address = ip,
-                                    group = group,
-                                    tcpPort = port,
-                                    status = PingStatus.IDLE,
-                                    latencyHistory = emptyList()
-                                )
-                            } else it
+        val result = if (host.tcpPort != null && host.tcpPort > 0) {
+            executeTcpPing(host.address, host.tcpPort, prefsState.pingTimeoutSec * 1000)
+        } else {
+            executeIcmpPing(host.address, prefsState.pingTimeoutSec)
+        }
+
+        val timestamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+        hostList = hostList.map { item ->
+            if (item.id == host.id) {
+                val wasOnline = item.status == PingStatus.ONLINE
+                val isNowOnline = result.first
+                if (prefsState.alertOnDrop && wasOnline && !isNowOnline) {
+                    triggerDropAlert(context)
+                }
+
+                val newSent = item.sentCount + 1
+                val newSuccess = if (isNowOnline) item.successCount + 1 else item.successCount
+                val lossPct = (((newSent - newSuccess) * 100.0) / newSent).toInt()
+                val lat = result.second
+
+                val newMin = if (lat != null) minOf(item.minMs ?: lat, lat) else item.minMs
+                val newMax = if (lat != null) maxOf(item.maxMs ?: lat, lat) else item.maxMs
+                val newSum = if (lat != null) item.sumMs + lat else item.sumMs
+                val avgStr = if (newSuccess > 0) String.format(Locale.US, "%.1f", newSum / newSuccess) else "-"
+
+                val point = if (isNowOnline && lat != null) lat.toFloat() else 0f
+                val updatedHistory = (item.latencyHistory + point).takeLast(25)
+
+                val statsText = if (item.isContinuous || newSent > 1) {
+                    val minMaxAvg = if (newMin != null && newMax != null) {
+                        " | ${String.format(Locale.US, "%.1f", newMin)}/$avgStr/${String.format(Locale.US, "%.1f", newMax)}ms"
+                    } else ""
+                    "$timestamp • Sent:$newSent Loss:$lossPct%$minMaxAvg"
+                } else {
+                    val modeTag = if (item.tcpPort != null) "TCP:${item.tcpPort}" else "ICMP"
+                    "$modeTag • $timestamp"
+                }
+
+                item.copy(
+                    status = if (isNowOnline) PingStatus.ONLINE else PingStatus.OFFLINE,
+                    latencyMs = lat,
+                    lastChecked = statsText,
+                    sentCount = newSent,
+                    successCount = newSuccess,
+                    minMs = newMin,
+                    maxMs = newMax,
+                    sumMs = newSum,
+                    latencyHistory = updatedHistory
+                )
+            } else item
+        }
+    }
+
+    fun startContinuousPing(host: SavedHost) {
+        if (continuousJobs[host.id]?.isActive == true) return
+        hostList = hostList.map {
+            if (it.id == host.id) {
+                it.copy(
+                    isContinuous = true,
+                    sentCount = 0,
+                    successCount = 0,
+                    minMs = null,
+                    maxMs = null,
+                    sumMs = 0.0,
+                    latencyHistory = emptyList(),
+                    lastChecked = "Starting continuous ping..."
+                )
+            } else it
+        }
+        val job = scope.launch {
+            while (isActive) {
+                val currentHost = hostList.find { it.id == host.id } ?: break
+                runPingIteration(currentHost, isLoop = true)
+                delay(prefsState.pingIntervalMs)
+            }
+        }
+        continuousJobs[host.id] = job
+    }
+
+    fun stopContinuousPing(host: SavedHost) {
+        continuousJobs[host.id]?.cancel()
+        continuousJobs.remove(host.id)
+        hostList = hostList.map {
+            if (it.id == host.id) it.copy(isContinuous = false) else it
+        }
+    }
+
+    fun toggleContinuousPing(host: SavedHost) {
+        if (continuousJobs[host.id]?.isActive == true) {
+            stopContinuousPing(host)
+        } else {
+            startContinuousPing(host)
+        }
+    }
+
+    fun pingSingleHost(host: SavedHost) {
+        scope.launch {
+            runPingIteration(host, isLoop = false)
+        }
+    }
+
+    val groups = remember(hostList) {
+        listOf("All") + hostList.map { it.group.ifBlank { "General" } }.distinct().sorted()
+    }
+
+    val filteredHosts = remember(hostList, searchQuery, selectedGroup) {
+        hostList.filter { host ->
+            val matchesGroup = selectedGroup == "All" || host.group.equals(selectedGroup, ignoreCase = true)
+            val matchesQuery = searchQuery.isBlank() ||
+                host.label.contains(searchQuery, ignoreCase = true) ||
+                host.address.contains(searchQuery, ignoreCase = true) ||
+                host.group.contains(searchQuery, ignoreCase = true) ||
+                (host.tcpPort?.toString()?.contains(searchQuery) == true)
+            matchesGroup && matchesQuery
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "QuickPing Pro",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                actions = {
+                    if (continuousJobs.isNotEmpty()) {
+                        IconButton(onClick = {
+                            continuousJobs.values.forEach { it.cancel() }
+                            continuousJobs.clear()
+                            hostList = hostList.map { it.copy(isContinuous = false) }
+                        }) {
+                            Icon(Icons.Default.Stop, contentDescription = "Stop All", tint = Color(0xFFE53935))
                         }
-                    } else {
-                        hostList + SavedHost(label = label, address = ip, group = group, tcpPort = port)
                     }
-                    hostList = updated
-                    saveHosts(context, updated)
-                    showAddDialog = false
-                }
-            )
-        }
-
-        if (showScannerDialog) {
-            SubnetScannerDialog(
-                subnetPrefix = netInfo.subnetPrefix,
-                onDismiss = { showScannerDialog = false },
-                onAddDevice = { dev ->
-                    if (hostList.none { it.address == dev.ip && it.tcpPort == null }) {
-                        val updated = hostList + SavedHost(
-                            label = dev.hostname.ifBlank { "Device ${dev.ip}" },
-                            address = dev.ip,
-                            group = "Discovered"
+                    IconButton(onClick = {
+                        onUpdatePrefs(prefsState.copy(darkTheme = !prefsState.darkTheme))
+                    }) {
+                        Icon(
+                            imageVector = if (prefsState.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = "Toggle Theme"
                         )
-                        hostList = updated
-                        saveHosts(context, updated)
-                        Toast.makeText(context, "Added ${dev.ip}", Toast.LENGTH_SHORT).show()
+                    }
+                    IconButton(onClick = {
+                        filteredHosts.forEach { pingSingleHost(it) }
+                    }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Ping All Once")
+                    }
+                    IconButton(onClick = {
+                        netInfo = getNetworkSummary(context)
+                        showScannerDialog = true
+                    }) {
+                        Icon(Icons.Default.Radar, contentDescription = "Subnet Scanner")
+                    }
+                    IconButton(onClick = { showToolsDialog = true }) {
+                        Icon(Icons.Default.Build, contentDescription = "Port & DNS Tools")
+                    }
+                    IconButton(onClick = { showBackupDialog = true }) {
+                        Icon(Icons.Default.ImportExport, contentDescription = "Backup / Restore")
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                 }
             )
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    editingHost = null
+                    showAddDialog = true
+                },
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Add Host")
+            }
         }
-
-        if (showToolsDialog) {
-            NetworkToolsDialog(onDismiss = { showToolsDialog = false })
-        }
-
-        if (showSettingsDialog) {
-            SettingsDialog(
-                intervalMs = pingIntervalMs,
-                timeoutSec = pingTimeoutSec,
-                alertOnDrop = alertOnDrop,
-                onDismiss = { showSettingsDialog = false },
-                onApply = { newInt, newTimeout, newAlert ->
-                    pingIntervalMs = newInt
-                    pingTimeoutSec = newTimeout
-                    alertOnDrop = newAlert
-                    showSettingsDialog = false
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            // Network Summary Tile
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${netInfo.connectionType} • IP: ${netInfo.localIp}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Gateway: ${netInfo.gatewayIp}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            netInfo = getNetworkSummary(context)
+                            if (netInfo.gatewayIp != "Unknown") {
+                                scope.launch {
+                                    val res = executeIcmpPing(netInfo.gatewayIp, prefsState.pingTimeoutSec)
+                                    val msText = res.second?.let { String.format(Locale.US, "%.1f ms", it) } ?: "OK"
+                                    val msg = if (res.first) "Gateway reachable ($msText)" else "Gateway timeout"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("Ping GW", maxLines = 1, softWrap = false)
+                    }
                 }
-            )
-        }
+            }
 
-        if (showBackupDialog) {
-            BackupRestoreDialog(
-                hosts = hostList,
-                onDismiss = { showBackupDialog = false },
-                onImport = { imported ->
-                    hostList = imported
-                    saveHosts(context, imported)
-                    showBackupDialog = false
-                    Toast.makeText(context, "Imported ${imported.size} hosts", Toast.LENGTH_SHORT).show()
+            // Search Bar
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(12.dp),
+                placeholder = { Text("Search name, IP, group, or port...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear")
+                        }
+                    }
+                },
+                singleLine = true
+            )
+
+            // Group Filter Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                groups.forEach { grp ->
+                    FilterChip(
+                        selected = selectedGroup == grp,
+                        onClick = { selectedGroup = grp },
+                        label = { Text(grp, maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+
+            // Fixed-Size Host Tiles List
+            if (filteredHosts.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No matching hosts.\nTap + to add an IP/port or use Subnet Scanner.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else TH_SHORT).show()
                 }
             )
         }
