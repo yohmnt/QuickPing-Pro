@@ -392,8 +392,7 @@ fun QuickPingProApp() {
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No matching hosts.
-Tap + to add an IP/port or use Subnet Scanner.",
+                        text = "No matching hosts.\nTap + to add an IP/port or use Subnet Scanner.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -918,8 +917,7 @@ fun NetworkToolsDialog(onDismiss: () -> Unit) {
                             scope.launch(Dispatchers.IO) {
                                 val result = try {
                                     val addresses = InetAddress.getAllByName(target.trim())
-                                    addresses.joinToString("
-") { "${it.hostName} -> ${it.hostAddress}" }
+                                    addresses.joinToString("\n") { "${it.hostName} -> ${it.hostAddress}" }
                                 } catch (e: Exception) {
                                     "DNS lookup failed: ${e.message}"
                                 }
@@ -951,8 +949,7 @@ fun NetworkToolsDialog(onDismiss: () -> Unit) {
                                     }
                                 }.awaitAll()
                                 withContext(Dispatchers.Main) {
-                                    outputLog = lines.joinToString("
-")
+                                    outputLog = lines.joinToString("\n")
                                     isRunning = false
                                 }
                             }
@@ -1110,13 +1107,12 @@ suspend fun executeIcmpPing(host: String, timeoutSec: Int): Pair<Boolean, Double
         val output = StringBuilder()
         var line: String?
         while (reader.readLine().also { line = it } != null) {
-            output.append(line).append("
-")
+            output.append(line).append("\n")
         }
 
         val exitCode = process.waitFor()
         if (exitCode == 0) {
-            val regex = Regex("time=([0-9.]+)\s*ms")
+            val regex = Regex("time=([0-9.]+)\\s*ms")
             val match = regex.find(output.toString())
             val ms = match?.groupValues?.get(1)?.toDoubleOrNull()
             Pair(true, ms)
